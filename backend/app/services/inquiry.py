@@ -48,6 +48,7 @@ class InquiryService(BaseModuleService):
     def _auto_predict(self, inquiry: dict[str, Any]) -> None:
         """登记咨询后自动进行意图预测。在 edit 上下文外调用，可以安全修改其他模块。"""
         from app.services.intent_predict import IntentPredictService
+        from app.services import contract_v2 as cv2
         text = inquiry.get("咨询内容", "")
         if not text:
             return
@@ -56,12 +57,14 @@ class InquiryService(BaseModuleService):
         pred_text = result.get("预测分类", "未分类")
         pred_score = result.get("置信度分数", 0)
         needs_review = result.get("需人工复核", False)
+        inquiry_ref = inquiry.get("登记编号")
 
-        # 创建意图预测记录
+        # 创建意图预测记录（同时写入 V1 原表格字段与 V2 契约身份字段）
         with store.edit("intent_predict"):
             pred_rows = store.rows("intent_predict")
             pred_id = max((int(row.get("id", 0)) for row in pred_rows), default=0) + 1
             now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+            decision_id = cv2.decision_id_for(pred_id)
             pred_rows.append({
                 "id": pred_id,
                 "原始咨询": text,
@@ -70,12 +73,21 @@ class InquiryService(BaseModuleService):
                 "预测时间": now,
                 "登记编号": f"INTE-{pred_id:04d}",
                 "负责人": inquiry.get("负责人", ""),
-                "生效版本": "v1.0",
-                "备注说明": f"自动触发预测 咨询INQU-{inquiry['id']:04d}"
+                "生效版本": "v2.0",
+                "备注说明": f"自动触发预测 咨询{inquiry_ref}"
                 + (" | 需人工复核" if needs_review else ""),
                 "status": "草稿",
                 "pending": True,
                 "abnormal": needs_review,
+                # V2 契约字段：独立主题、可比较数值分数、独立复核状态、判定身份
+                "contract_version": "v2",
+                "decision_id": decision_id,
+                "inquiry_ref": inquiry_ref,
+                "topic": cv2.parse_topic(pred_text),
+                "score": cv2.parse_score(pred_score),
+                "review_state": cv2.REVIEW_PENDING_MANUAL if needs_review else cv2.REVIEW_NOT_REQUIRED,
+                "provenance": cv2.PROVENANCE_REAL,
+                "source_generation": 1,
             })
 
         # 低置信度自动创建人工复核记录
@@ -83,17 +95,25 @@ class InquiryService(BaseModuleService):
             with store.edit("human_review"):
                 review_rows = store.rows("human_review")
                 rev_id = max((int(row.get("id", 0)) for row in review_rows), default=0) + 1
+                review_ref = f"HUMA-{rev_id:04d}"
                 review_rows.append({
                     "id": rev_id,
                     "原预测分类": str(pred_text),
                     "人工判定": "",
                     "修正原因": "低置信度自动转复核",
                     "复核人": "",
-                    "登记编号": f"HUMA-{rev_id:04d}",
+                    "登记编号": review_ref,
                     "负责人": inquiry.get("负责人", ""),
-                    "生效版本": "v1.0",
-                    "备注说明": f"咨询INQU-{inquiry['id']:04d}预测置信度不足，需人工复核",
+                    "生效版本": "v2.0",
+                    "备注说明": f"咨询{inquiry_ref}预测置信度不足，需人工复核",
                     "status": "草稿",
                     "pending": True,
                     "abnormal": False,
+                    # V2 契约字段：复核待办直接绑定实际发出的判定身份
+                    "contract_version": "v2",
+                    "review_ref": review_ref,
+                    "decision_id": decision_id,
+                    "inquiry_ref": inquiry_ref,
+                    "review_state": cv2.REVIEW_PENDING_MANUAL,
+                    "provenance": cv2.PROVENANCE_REAL,
                 })

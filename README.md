@@ -79,3 +79,29 @@ npm run dev
 ## 工作台使用
 
 分类器在本机用带标签的反馈样本构建 TF-IDF 向量，按余弦相似度寻找邻近样本。样本不足或类别分数接近时转人工复核，复核记录会进入后续预测。无需模型密钥。
+
+## 预测契约 V1 / V2 与迁移
+
+V1（旧页面）继续使用通用资源路由，原表格字段和字符串置信度完全不变：
+
+- `GET/POST /api/intent_predict`、`POST /api/human_review/{id}/actions`
+- 主题、置信度、待复核状态仍揉在 `预测分类`（含 `(低置信度)` 后缀）、字符串 `置信度分数`、`abnormal` 中。
+
+V2（新页面，路由前缀 `/api/contract/v2`）把主题、可比较数值分数、待复核状态拆成独立字段，并为每次实际发出的判断分配判定身份 `decision_id`：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /predictions` / `GET /predictions/{decision_id}` | 预测契约列表/按判定身份回查，返回 `topic`、`score`(float)、`review_state`、`provenance` |
+| `POST /migration-credential` | 凭旧页面持有的复核记录编号补发预测契约迁移凭据（HMAC，对同一编号恒定） |
+| `POST /reviews/confirm` | 幂等确认复核；以复核记录编号为幂等键，新旧客户端补发同一次提交最多完成一次，已受理记录保留首次所选判断 |
+| `GET /reviews/{review_ref}` | 按复核记录编号回查回执（含已确认的真实旧判断） |
+| `POST /inquiries/{ref}/reestimate` | 同一咨询仅可重估一次，生成新一代独立预测和强制人工核对待办 |
+| `POST /inquiries/{ref}/takeover` | 持迁移凭据从 V2 接手，返回 `continue_existing`（继续已有办理）或 `await_reestimate_reconciliation`（等重估核对后另办） |
+| `GET /inquiries/{ref}` | 咨询详情：指出是否已用旧结果接手、重估产生了什么待办 |
+
+关键约束：
+
+- **冲突防护**：复核记录绑定具体 `decision_id`。接口切换期间到达的旧确认缺少判定身份时，只按原预测分类补链回旧判断，绝不挂到 V2 刚生成的重估预测上；补链失败则标记 `needs_reconciliation`（待核对）。
+- **历史归属**：新版本首次访问 V2 接口时幂等回填历史记录；能解析咨询归属的为 `real`，缺少真实预测归属的历史记录明确标记 `needs_reconciliation`。
+- **幂等**：同一 `review_ref` 的重复确认返回首次回执，标注回流只在首次修正时发生一次。
+- 前端新页面入口为「预测契约V2」（`/contract-v2`），旧模块页面行为不变。
